@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cross-Browser System Notification Sound PoC</title>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            max-width: 600px;
+            margin: 40px auto;
+            padding: 0 16px;
+            line-height: 1.5;
+        }
+        .badge {
+            display: inline-block;
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 13px;
+            font-weight: 600;
+            background: #e4e4e7;
+            margin-bottom: 16px;
+        }
+        button {
+            padding: 10px 16px;
+            font-size: 14px;
+            cursor: pointer;
+            margin: 6px 8px 6px 0;
+        }
+        pre {
+            background: #f4f4f5;
+            padding: 12px;
+            border-radius: 6px;
+            overflow-x: auto;
+            font-size: 13px;
+            margin-top: 16px;
+        }
+    </style>
+</head>
+<body>
+<h2>System Notification + Fallback Chime PoC</h2>
+<div id="envBadge" class="badge">Detecting browser...</div>
+
+<div>
+    <button id="permBtn">1. Request Permission</button>
+    <button id="winBtn">2. Direct Window Notify</button>
+    <button id="swBtn">3. Service Worker Notify</button>
+</div>
+
+<pre id="log">Ready.</pre>
+
+<script>
+    const logEl = document.getElementById('log');
+    const envBadge = document.getElementById('envBadge');
+
+    const log = (msg) => {
+        logEl.textContent += `\n[${new Date().toLocaleTimeString()}] ${msg}`;
+    };
+
+    // 1. Detect Chromium-based browsers on macOS
+    function isChromiumOnMac() {
+        const ua = navigator.userAgent;
+        const isMac = /Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua);
+        const isChromium = /Chrome|Chromium|Edg|Brave|OPR|Arc/i.test(ua);
+        return isMac && isChromium;
+    }
+
+    const useFallback = isChromiumOnMac();
+    envBadge.textContent = useFallback
+        ? 'Mode: Chromium on macOS (OS Banner + Web Audio Fallback)'
+        : 'Mode: Native OS Notification Sound (silent: false)';
+
+    // 2. Shared AudioContext unlocked on first user interaction
+    let audioCtx = null;
+    function unlockAudio() {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        if (!audioCtx) audioCtx = new AudioCtx();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+    }
+    window.addEventListener('pointerdown', unlockAudio, { once: true });
+
+    // 3. Lightweight Web Audio fallback chime (no MP3 file required)
+    function playFallbackChime() {
+        unlockAudio();
+        if (!audioCtx) return;
+
+        const now = audioCtx.currentTime;
+        [659.25, 987.77].forEach((freq, i) => {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, now + i * 0.12);
+
+            gain.gain.setValueAtTime(0.001, now + i * 0.12);
+            gain.gain.exponentialRampToValueAtTime(0.15, now + i * 0.12 + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.12 + 0.25);
+
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            osc.start(now + i * 0.12);
+            osc.stop(now + i * 0.12 + 0.26);
+        });
+
+        log('Played Web Audio fallback chime for Chromium on macOS.');
+    }
+
+    // 4. Register Service Worker & listen for SW notification events
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker
+            .register('./sw.js')
+            .then(() => log(`Service Worker ready. Permission: ${Notification.permission}`))
+            .catch((err) => log(`SW registration error: ${err.message}`));
+
+        navigator.serviceWorker.addEventListener('message', (event) => {
+            if (event.data && event.data.type === 'SW_NOTIFICATION_SHOWN' && useFallback) {
+                playFallbackChime();
+            }
+        });
+    } else {
+        log('Service Workers are not supported in this browser.');
+    }
+
+    // 5. Button Handlers
+    document.getElementById('permBtn').addEventListener('click', async () => {
+        unlockAudio();
+        const result = await Notification.requestPermission();
+        log(`Permission status: ${result}`);
+    });
+
+    document.getElementById('winBtn').addEventListener('click', async () => {
+        unlockAudio();
+        if (Notification.permission !== 'granted') {
+            return log('Click "1. Request Permission" first.');
+        }
+
+        new Notification('Window Notification Alert', {
+            body: 'Native OS sound where supported, fallback chime on macOS Chrome.',
+            silent: false,
+        });
+        log('Triggered Direct Window notification (silent: false).');
+
+        if (useFallback) {
+            playFallbackChime();
+        }
+    });
+
+    document.getElementById('swBtn').addEventListener('click', async () => {
+        unlockAudio();
+        if (Notification.permission !== 'granted') {
+            return log('Click "1. Request Permission" first.');
+        }
+
+        const reg = await navigator.serviceWorker.ready;
+        if (reg.active) {
+            reg.active.postMessage({ type: 'TEST_OS_NOTIFY' });
+            log('Sent trigger to Service Worker.');
+        } else {
+            log('Service Worker not active yet—refresh once and try again.');
+        }
+    });
+</script>
+</body>
+</html>
